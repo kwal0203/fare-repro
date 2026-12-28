@@ -1,7 +1,65 @@
 [project]
 name = "fare-repro"
 version = "0.1.0"
-description = "Add your description here"
+description = "Independent reproduction of FARE"
 readme = "README.md"
-requires-python = ">=3.12"
-dependencies = []
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "numpy==1.24.2",
+    "pillow==9.5.0",
+    "scikit-learn==1.3.2",
+    "scipy==1.10.1",
+    "tqdm==4.65.0",
+    "pyyaml==6.0.2",
+    "pandas==2.0.3",
+    "webdataset==0.2.48",
+    "huggingface-hub==0.14.1",
+    "ftfy==6.1.1",
+    "regex==2023.5.5",
+    "protobuf==3.20.3",
+]
+
+[project.optional-dependencies]
+cpu = [
+    "torch==2.0.1",
+    "torchvision==0.15.2",
+    "open-clip-torch==2.19.0",
+    "timm==0.6.13",
+]
+gpu = [
+    "torch==2.0.1",
+    "torchvision==0.15.2",
+    "open-clip-torch==2.19.0",
+    "timm==0.6.13",
+]
+eval = [
+    "autoattack",
+    "clip-benchmark>=1.6.2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<9"]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu118", extra = "gpu" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu118", extra = "gpu" },
+]
+autoattack = { git = "https://github.com/fra31/auto-attack.git" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu118"
+url = "https://download.pytorch.org/whl/cu118"
+explicit = true
