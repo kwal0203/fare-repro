@@ -1,4 +1,4 @@
-"""Check FARE CIFAR-10 preprocessing on CPU from the fare-repro project root.
+"""Check FARE CIFAR-10 preprocessing on CPU or CUDA from the fare-repro project root.
 
 Reference: chs20/RobustVLM, CLIP_benchmark/clip_benchmark/cli.py
 and metrics/zeroshot_classification.py. This is a smoke test, not AutoAttack.
@@ -8,6 +8,19 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 from torchvision import datasets, transforms as T
+
+
+def select_device(parser):
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda", "gpu"), default="auto",
+                        help="auto selects CUDA when available, otherwise CPU")
+    args = parser.parse_args()
+    use_cuda = args.device in ("cuda", "gpu") or (
+        args.device == "auto" and torch.cuda.is_available())
+    if use_cuda and not torch.cuda.is_available():
+        parser.error("CUDA requested but unavailable. Check your GPU allocation and PyTorch build.")
+    device = torch.device("cuda" if use_cuda else "cpu")
+    print("Device:", torch.cuda.get_device_name(0) if use_cuda else "cpu", flush=True)
+    return args, device
 
 
 class CIFARClip(nn.Module):
@@ -70,31 +83,31 @@ def check(net, x, y):
 
 
 def main():
-    import open_clip
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default="datasets")
     parser.add_argument("--prototypes", default="results/cifar10_prototypes.pt")
     parser.add_argument("--samples", type=int, default=4)
-    args = parser.parse_args()
+    args, device = select_device(parser)
+    import open_clip
     ds = datasets.CIFAR10(root=args.root, train=False, download=False)
     if not 1 <= args.samples <= len(ds):
         parser.error("Choose 1 to 10000 samples. Start with 4 on CPU.")
-    weights = torch.load(args.prototypes, map_location="cpu", weights_only=True).float()
+    weights = torch.load(args.prototypes, map_location="cpu", weights_only=True).float().to(device)
     if weights.shape != (512, 10):
         raise ValueError(f"Expected [512, 10] prototypes, got {weights.shape}")
     torch.testing.assert_close(weights.norm(dim=0), torch.ones(10), atol=1e-5, rtol=1e-5)
     model, _, preprocess = open_clip.create_model_and_transforms(
-        "ViT-B-32", pretrained="openai", device="cpu")
+        "ViT-B-32", pretrained="openai", device=device)
     net = CIFARClip(model.float(), weights, preprocess.transforms[-1]).eval()
     differences = []
     for start in range(0, args.samples, 4):
         ids = range(start, min(start + 4, args.samples))
         images, labels = zip(*(ds[i] for i in ids))
-        x = torch.stack([T.ToTensor()(im) for im in images])
-        predictions = check(net, x, torch.tensor(labels))
+        x = torch.stack([T.ToTensor()(im) for im in images]).to(device)
+        predictions = check(net, x, torch.tensor(labels, device=device))
         # PIL resizing can differ from FARE tensor resizing. Report separately.
         with torch.no_grad():
-            standard = torch.stack([preprocess(im) for im in images])
+            standard = torch.stack([preprocess(im) for im in images]).to(device)
             z = F.normalize(model.encode_image(standard), dim=-1)
             standard_preds = ((100.0 * z) @ weights).argmax(1)
         differences.extend(i for i, a, b in zip(ids, predictions, standard_preds) if a != b)
