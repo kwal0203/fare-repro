@@ -12,7 +12,7 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 scratch="${FARE_SCRATCH:-${SCRATCH:-$HOME/scratch}}"
 base="$(realpath "$scratch")/fare-repro"
-py="${FARE_PYTHON:-$base/venv-torch28/bin/python}"
+py="${FARE_PYTHON:-$base/venv/bin/python}"
 [[ -x "$py" ]] || { echo "Set FARE_PYTHON to your PyTorch 2.8 environment's python: $py unavailable"; exit 1; }
 export HOME="$base/home" HF_HOME="$base/huggingface" XDG_CACHE_HOME="$base/cache" TORCH_HOME="$base/torch"
 export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2
