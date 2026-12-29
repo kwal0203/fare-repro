@@ -73,7 +73,7 @@ def main():
     weights = torch.load(args.prototypes, map_location="cpu", weights_only=True).float().to(device)
     if weights.shape != (512, 10):
         raise ValueError("Expected a [512,10] prototype matrix")
-    torch.testing.assert_close(weights.norm(dim=0), torch.ones(10), atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(weights.norm(dim=0), torch.ones(10, device=weights.device), atol=1e-5, rtol=1e-5)
     model, _, prep = open_clip.create_model_and_transforms(
         "ViT-B-32", pretrained="openai", device=device)
     net = CIFARClip(model.float(), weights, prep.transforms[-1]).eval()
