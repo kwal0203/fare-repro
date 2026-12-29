@@ -21,14 +21,14 @@ dependencies = [
 
 [project.optional-dependencies]
 cpu = [
-    "torch==2.0.1",
-    "torchvision==0.15.2",
+    "torch==2.8.0",
+    "torchvision==0.23.0",
     "open-clip-torch==2.19.0",
     "timm==0.6.13",
 ]
 gpu = [
-    "torch==2.0.1",
-    "torchvision==0.15.2",
+    "torch==2.8.0",
+    "torchvision==0.23.0",
     "open-clip-torch==2.19.0",
     "timm==0.6.13",
 ]
@@ -46,11 +46,11 @@ conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cpu", extra = "cpu" },
-    { index = "pytorch-cu118", extra = "gpu" },
+    { index = "pytorch-cu128", extra = "gpu" },
 ]
 torchvision = [
     { index = "pytorch-cpu", extra = "cpu" },
-    { index = "pytorch-cu118", extra = "gpu" },
+    { index = "pytorch-cu128", extra = "gpu" },
 ]
 autoattack = { git = "https://github.com/fra31/auto-attack.git" }
 
@@ -60,6 +60,6 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [[tool.uv.index]]
-name = "pytorch-cu118"
-url = "https://download.pytorch.org/whl/cu118"
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
 explicit = true

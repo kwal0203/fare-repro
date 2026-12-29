@@ -29,10 +29,6 @@ echo "Storage: $base"
 py="$UV_PROJECT_ENVIRONMENT/bin/python"
 if [[ ${1:-} == prepare ]]; then
     uv sync --locked --python 3.11 --extra gpu --extra eval
-    if ! "$py" -c 'import torch; assert torch.version.cuda and tuple(map(int,torch.version.cuda.split("."))) >= (11,8)'; then
-        uv pip install --python "$py" --no-deps --index-url https://download.pytorch.org/whl/cu118 \
-            'torch==2.0.1+cu118' 'torchvision==0.15.2+cu118'
-    fi
     HOME="$base/home" "$py" - "$base/datasets" <<'PY'
 import sys, torch, torchvision, open_clip, autoattack, clip_benchmark
 print("Torch", torch.__version__, "CUDA build", torch.version.cuda)
