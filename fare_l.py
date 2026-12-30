@@ -1,0 +1,225 @@
+"""Compare L with K at equal update count and identical sample presentations by count."""
+
+import random
+import argparse
+import csv
+import json
+import hashlib
+import shutil
+from collections import Counter
+from pathlib import Path
+from statistics import mean
+import pyarrow.parquet as pq
+from fare_j import BASE, SETS, KEYS, read, check, digest, decode
+
+ROOT = BASE / "results"
+J = ROOT / "J-8078530"
+K = ROOT / "K-8083124"
+EPOCHS = 2
+UPDATES = 6650
+
+
+def plan():
+    k = read(K / "training.json")
+    check(
+        (k["experiment"], k["epochs"], k["updates"], k["batch_size"], k["lr"])
+        == ("K", 10, 6650, 32, 1e-5),
+        "Unexpected K configuration",
+    )
+    first = list(map(Path, k["shards"]))
+    paths = [first[0].with_name(f"train-{i:05d}-of-00294.parquet") for i in range(25)]
+    check(paths[:5] == first, "K shard paths differ from expected order")
+    sizes = []
+    for path in paths:
+        check(path.is_file(), f"Missing {path}. Run bash fare_l.sbatch prepare")
+        file = pq.ParquetFile(path)
+        check("image" in file.schema_arrow.names, f"Missing images in {path}")
+        sizes.append(file.metadata.num_rows)
+    ids, hold = [[tuple(x) for x in k[key]] for key in ("train_ids", "holdout_ids")]
+    check(
+        len(ids) == 21280
+        and len(hold) == 128
+        and all(0 <= i < 5 and 0 <= r < sizes[i] for i, r in ids + hold),
+        "Unexpected K split",
+    )
+    pool = [(i, r) for i in range(5, 25) for r in range(sizes[i])]
+    ids.extend(random.Random(k["seed"]).sample(pool, 85120))
+    check(
+        len(set(ids + hold)) == 106528 and len(set(i for i, _ in ids)) == 25,
+        "Overlapping or incomplete split",
+    )
+    check(len(SETS) == 13, "Expected 13 transfer datasets")
+    for name in SETS:
+        sample = read(K / "full/samples" / f"{name}.json")
+        stamp = hashlib.sha256(json.dumps(sample, sort_keys=True).encode()).hexdigest()
+        check(len(set(sample["ids"])) == 1000, "Invalid evaluation sample count")
+        for folder in (J, K):
+            result = read(folder / "full/fare4" / f"{name}.json")
+            check(result["sample_hash"] == stamp, f"Sample mismatch for {name}")
+    print("L: 106,400 training rows, 128 held out, 25 shards, 2 epochs, 6650 updates")
+    return k, paths, ids, hold
+
+
+def train(out):
+    import open_clip
+    import torch
+    import fare_sweep
+    from torchvision import transforms as T
+
+    k, paths, ids, hold = plan()
+    check(not (out / "visual.pt").exists(), "Existing L checkpoint")
+    folder = out / "full/samples"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in SETS:
+        shutil.copyfile(K / "full/samples" / f"{name}.json", folder / f"{name}.json")
+    torch.manual_seed(k["seed"])
+    model, _, prep = open_clip.create_model_and_transforms(
+        "ViT-B-32", pretrained="openai", device="cpu"
+    )
+    images = decode(paths, ids + hold, T.Compose(prep.transforms[:-1]))
+    config = {
+        key: k[key]
+        for key in (
+            "seed",
+            "batch_size",
+            "shards",
+            "holdout_ids",
+            "pgd_steps",
+            "epsilon",
+            "step_size",
+        )
+    }
+    config.update(
+        reference=K.name,
+        shards=list(map(str, paths)),
+        torch_version=str(torch.__version__),
+    )
+    fare_sweep.PLANS["L"] = (EPOCHS, k["lr"])
+    fare_sweep.run(
+        "L", config, out, model.visual.float().cuda(), prep.transforms[-1], ids, images
+    )
+    check(
+        read(out / "training.json")["updates"] == UPDATES, "Unexpected L update count"
+    )
+
+
+def summary(out):
+    check(
+        (out / "visual.pt").is_file(),
+        f"No checkpoint in {out}. Use the L training ID, or omit the ID.",
+    )
+    folders = {"J": J, "K": K, "L": out}
+    missing = [
+        name for name in SETS if not (out / "full/fare4" / f"{name}.json").is_file()
+    ]
+    check(not missing, "Missing L results: " + ", ".join(missing))
+    print("Comparing J and K with", out)
+    k, l = [read(p / "training.json") for p in (K, out)]
+    for key in (
+        "seed",
+        "batch_size",
+        "lr",
+        "holdout_ids",
+        "pgd_steps",
+        "epsilon",
+        "step_size",
+        "updates",
+    ):
+        check(k[key] == l[key], f"K/L differ in {key}")
+    check(
+        l["train_ids"][:21280] == k["train_ids"]
+        and l["shards"][:5] == k["shards"]
+        and len(l["train_ids"]) == 106400
+        and len(l["history"]) == 3
+        and l["updates"] == 6650,
+        "Incomplete L training",
+    )
+    for tag, entry in [
+        ("K epoch 10", k["history"][10]),
+        ("L epoch 2", l["history"][2]),
+    ]:
+        print(
+            f"{tag}: variance ratio {entry['variance_ratio']:.4f}, cosine {entry['clean_cosine']:.4f}, PGD loss {entry['pgd_l2_squared']:.3f}"
+        )
+    hashes = {t: digest(p / "visual.pt") for t, p in folders.items()}
+    rows = []
+    print("Most frequent prediction on the clean subset (%)")
+    print("Dataset              J      K      L")
+    for name in SETS:
+        row = {"dataset": name}
+        data = {t: read(p / "full/fare4" / f"{name}.json") for t, p in folders.items()}
+        for tag, d in data.items():
+            check(
+                d["checkpoint"] == hashes[tag]
+                and d["dataset"] == name
+                and d["model"] == "fare4"
+                and d["attack_n"] == 1000
+                and not d["smoke"]
+                and d["iterations"] == 100,
+                f"Wrong evaluation: {tag} {name}",
+            )
+            for field in (
+                "code",
+                "torch",
+                "sample_hash",
+                "clean_n",
+                "attack_batch",
+                "clean_batch",
+                "seed",
+                "ce_restarts",
+                "targeted_restarts",
+            ):
+                check(d[field] == data["J"][field], f"{tag} {name}: mismatched {field}")
+            counts = Counter(d["subset_predictions"])
+            check(sum(counts.values()) == 1000, "Missing predictions")
+            top, n = counts.most_common(1)[0]
+            row[tag + "_top_id"] = top
+            row[tag + "_top_pct"] = n / 10
+            row[tag + "_classes_predicted"] = len(counts)
+            if d["clean_batch_disagreements"] or any(
+                d[r]["recheck_disagreements"] for r in ("2/255", "4/255")
+            ):
+                print("Review prediction disagreements:", name, tag)
+        print(
+            f"{name:16}"
+            + "".join(f"{row[t + '_top_pct']:7.1f}" for t in folders)
+            + ("  L predicts only one class" if row["L_classes_predicted"] == 1 else "")
+        )
+        for key in KEYS + ["subset_clean_pct"]:
+            for t, d in data.items():
+                row[t + "_" + key] = d[key]
+            for t in ("J", "K"):
+                row[f"L_minus_{t}_{key}_pp"] = data["L"][key] - data[t][key]
+        rows.append(row)
+    path = out / "J_vs_K_vs_L.csv"
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    print("Unweighted mean over 13 transfer datasets")
+    for key, ref in zip(KEYS, [48.6, 33.7, 21.9]):
+        jv, kv, lv = [mean(r[t + "_" + key] for r in rows) for t in folders]
+        print(
+            f"{key}: J {jv:.3f}% | K {kv:.3f}% | L {lv:.3f}% | L-K {lv - kv:+.3f} pp | L-J {lv - jv:+.3f} pp | L-paper {lv - ref:+.3f} pp"
+        )
+    print(path)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("check", "train", "summary"))
+    parser.add_argument("job", type=int, nargs="?")
+    args = parser.parse_args()
+    if args.action == "check":
+        plan()
+    elif args.job:
+        (train if args.action == "train" else summary)(ROOT / f"L-{args.job}")
+    elif args.action == "summary":
+        runs = [p for p in ROOT.glob("L-*") if p.is_dir() and p.name[2:].isdigit()]
+        if len(runs) != 1:
+            parser.error(
+                "Supply the L training ID. Found: " + ", ".join(p.name for p in runs)
+            )
+        summary(runs[0])
+    else:
+        parser.error("Missing training ID")
